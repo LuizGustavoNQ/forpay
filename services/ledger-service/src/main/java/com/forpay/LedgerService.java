@@ -19,6 +19,16 @@ public class LedgerService {
         this.db = db;
     }
 
+    @Transactional
+    public void openAccount(UUID accountId) {
+        if (accountId == null || CASH.equals(accountId)) {
+            throw error(HttpStatus.BAD_REQUEST, "A customer account ID is required");
+        }
+        db.sql("INSERT INTO ledger_account (id) VALUES (?) ON CONFLICT (id) DO NOTHING")
+                .param(accountId)
+                .update();
+    }
+
     /** Moves money atomically. The unique reference makes retries safe. */
     @Transactional
     public UUID post(String reference, String type, UUID from, UUID to, BigDecimal amount, UUID reverses) {
@@ -45,7 +55,7 @@ public class LedgerService {
             return (UUID) previous.get("id");
         }
         // Lock in a stable order to avoid deadlocks.
-        var locked = db.sql("SELECT id, balance, system FROM account WHERE id IN (?, ?) ORDER BY id FOR UPDATE")
+        var locked = db.sql("SELECT id, balance, system FROM ledger_account WHERE id IN (?, ?) ORDER BY id FOR UPDATE")
                 .params(from, to).query().listOfRows();
         if (locked.size() != 2) {
             throw error(HttpStatus.NOT_FOUND, "Account not found");
@@ -64,21 +74,21 @@ public class LedgerService {
     @Transactional
     public UUID reverse(UUID journalId) {
         var rows = db.sql("""
-                SELECT e.account_id, e.amount FROM entry e JOIN journal j ON j.id = e.journal_id
+                SELECT e.ledger_account_id, e.amount FROM entry e JOIN journal j ON j.id = e.journal_id
                 WHERE j.id = ? AND j.type <> 'REVERSAL' ORDER BY e.amount""")
                 .param(journalId).query().listOfRows();
         if (rows.size() != 2) {
             throw error(HttpStatus.NOT_FOUND, "Reversible transaction not found");
         }
         // rows: [debit, credit]. The reversal moves money back from the credited account.
-        return post("reversal:" + journalId, "REVERSAL", (UUID) rows.get(1).get("account_id"),
-                (UUID) rows.get(0).get("account_id"), (BigDecimal) rows.get(1).get("amount"), journalId);
+        return post("reversal:" + journalId, "REVERSAL", (UUID) rows.get(1).get("ledger_account_id"),
+                (UUID) rows.get(0).get("ledger_account_id"), (BigDecimal) rows.get(1).get("amount"), journalId);
     }
 
     private void move(UUID journal, UUID account, BigDecimal amount) {
-        db.sql("INSERT INTO entry (journal_id, account_id, amount) VALUES (?, ?, ?)")
+        db.sql("INSERT INTO entry (journal_id, ledger_account_id, amount) VALUES (?, ?, ?)")
                 .params(journal, account, amount).update();
-        db.sql("UPDATE account SET balance = balance + ? WHERE id = ?").params(amount, account).update();
+        db.sql("UPDATE ledger_account SET balance = balance + ? WHERE id = ?").params(amount, account).update();
     }
 
     List<Map<String, Object>> query(String sql, Object... params) {
