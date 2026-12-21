@@ -1,0 +1,55 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ForPay</title>
+<style>body{font:15px system-ui;max-width:640px;margin:auto;padding:16px}section{border:1px solid #ccc;border-radius:8px;padding:12px;margin:10px 0}input,select,button{font:inherit;padding:6px;margin:3px}pre{white-space:pre-wrap;background:#f3f3f3;padding:8px}li{margin:4px 0}</style>
+<h1>ForPay <small>(simulação)</small></h1>
+<section><h3>Nova conta</h3><input id="name" placeholder="Nome"><button id="create">Criar</button></section>
+<section><h3>Movimentar</h3>Origem <select id="from"></select> Destino <select id="to"></select><br>
+<input id="amount" type="number" min="0.01" step="0.01" value="10.00">
+<button id="dep">Depositar no destino</button><button id="tr">Transferir</button><button id="stress">20 transferências simultâneas</button></section>
+<section><h3>Extrato da origem</h3><ul id="st"></ul></section>
+<button id="rec">Reconciliar</button><pre id="log"></pre>
+<script>
+const $ = id => document.getElementById(id);
+const log = m => $('log').textContent = m + '\n' + $('log').textContent;
+async function api(path, body, key) {
+  const r = await fetch('/api/v1' + path, body === undefined ? {} : {method: 'POST',
+    headers: {'Content-Type': 'application/json', ...(key && {'Idempotency-Key': key})}, body: JSON.stringify(body)});
+  const data = await r.json();
+  if (!r.ok) throw new Error(r.status + ' ' + (data.detail || data.title || data.error));
+  return data;
+}
+async function refresh() {
+  const list = await api('/accounts');
+  for (const id of ['from', 'to']) {
+    const old = $(id).value;
+    $(id).replaceChildren(...list.map(a => new Option(a.name + ' — R$ ' + Number(a.balance).toFixed(2), a.id)));
+    if (old) $(id).value = old;
+  }
+  const rows = $('from').value ? await api('/accounts/' + $('from').value + '/statement') : [];
+  $('st').replaceChildren(...rows.map(t => {
+    const li = document.createElement('li');
+    li.textContent = t.type + ' ' + Number(t.amount).toFixed(2) + ' ';
+    if (t.type !== 'REVERSAL') {
+      const b = document.createElement('button');
+      b.textContent = 'Estornar';
+      b.onclick = () => run(() => api('/transactions/' + t.transactionId + '/reversals', {}));
+      li.append(b);
+    }
+    return li;
+  }));
+}
+async function run(action) {
+  try { log(JSON.stringify(await action())); } catch (e) { log(e.message); }
+  await refresh().catch(e => log(e.message));
+}
+const transfer = () => api('/transfers', {fromAccountId: $('from').value, toAccountId: $('to').value, amount: $('amount').value}, crypto.randomUUID());
+$('create').onclick = () => run(() => api('/accounts', {name: $('name').value}));
+$('dep').onclick = () => run(() => api('/deposits', {accountId: $('to').value, amount: $('amount').value}, crypto.randomUUID()));
+$('tr').onclick = () => run(transfer);
+$('stress').onclick = () => run(async () => {
+  const r = await Promise.allSettled(Array.from({length: 20}, transfer));
+  return {aprovadas: r.filter(x => x.status === 'fulfilled').length, recusadas: r.filter(x => x.status === 'rejected').length};
+});
+$('rec').onclick = () => run(() => api('/reconciliation'));
+$('from').onchange = () => refresh();
+refresh().catch(e => log(e.message));
+</script></html>
