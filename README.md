@@ -1,48 +1,51 @@
 # ForPay
 
-Educational payments simulation. **No real money. No authentication: run on localhost only.**
+Educational payments simulation. **No real money.** The local stack uses
+Keycloak for login, an API gateway for authenticated API access, and Redis for
+per-user rate limiting.
 
 ## Run (Windows with Docker Desktop)
-    copy .env.example .env
-    docker compose up --build
-Open http://localhost:8080. Health: http://localhost:8080/actuator/health
 
-The Compose stack creates separate `forpay_ledger`, `forpay_account`, and
-`forpay_payment` databases with separate service users. Account Service runs at
-`http://localhost:8081`, Payment Service at `http://localhost:8082`, and Ledger
-Service with its demo UI at `http://localhost:8080`. Payment Service health:
-`http://localhost:8082/actuator/health`.
-The credentials in `.env.example` are for local development only; keep `.env` out
-of version control and replace them if exposing any service beyond localhost.
-The isolated database setup uses a fresh `forpay_pgdata_phase2` volume so the
-PostgreSQL initialization script can create service users with the current
-`.env` credentials. Existing `forpay_pgdata` and `forpay_pgdata_phase1` volumes
-are left untouched.
+```powershell
+Copy-Item .env.example .env
+docker compose up --build --wait
+```
 
-The demo UI sends a development-only owner ID in `X-ForPay-Owner`; this is not
-authentication. Browser sessions use the same local demo owner by default.
-Account Service owns account metadata, while Ledger Service owns balances and
-immutable entries. Legacy account names are imported into Account Service when it
-starts and are retained as a migration backup in the Ledger database.
+Open [http://localhost:8080](http://localhost:8080). Sign in with the local demo
+user `demo` / `forpay-demo`. The second user is `other` / `forpay-other`.
+Keycloak is available at [http://localhost:8083](http://localhost:8083); its
+local admin credentials are in `.env`. Only the gateway and Keycloak are
+published to the host; the application services communicate on the private
+Compose network.
+
+The UI uses OpenID Connect Authorization Code with PKCE. API access requires a
+valid bearer token; the gateway and each service validate issuer and audience.
+Account ownership is derived from the token subject, never from a caller-supplied
+owner header. Internal service calls use OAuth2 Client Credentials. The gateway
+limits each authenticated user to 120 API requests per 60 seconds; Redis
+unavailability returns HTTP 503.
 
 ## Try it
-1. Create two accounts.
-2. Deposit 100.00 into the first (select it as destination).
-3. Select it as source and the other as destination, then run 100 concurrent transfers of 10.00. Expected: 10 approved, 90 refused.
-4. Reconcile. Expected: totalBalance 0 and driftedAccounts 0.
 
-## Scope of this version
-Three services: `account-service` owns account metadata, `payment-service`
-persists transfer states and orchestrates retries, and `ledger-service` owns
-balances, deposits, transfers, reversals, statements, idempotency, and double
-entry. Payment requests are owner-scoped with the development-only
-`X-ForPay-Owner` header. Ambiguous ledger responses remain `PROCESSING`; retrying
-with the same key safely resumes the same ledger posting. The Ledger Service
-uses JDBC instead of JPA to keep locking explicit.
+1. Sign in as `demo` and create two accounts.
+2. Deposit 100.00 into one account.
+3. Select it as source and the other as destination, then run 100 concurrent
+   transfers of 10.00. Expected: 10 approved, 90 refused.
+4. Reconcile. The demo user has the OPERATOR role; expected total balance is 0
+   and `driftedAccounts` is 0.
 
-Not implemented: account blocking, fraud-review states, automatic background
-recovery of stuck payments, Keycloak, gateway, Kafka, fraud, notifications,
-audit, broad automated coverage, advanced observability, and cloud deployment.
-CI runs service integration tests and a payment smoke flow.
+Account Service owns account metadata and checks resource ownership. Payment
+Service persists transfer states and orchestrates retries. Ledger Service owns
+balances and immutable entries. Ledger postings use a stable payment ID as
+their idempotency reference; retrying with the same key safely resumes an
+ambiguous posting. The Ledger Service uses JDBC to keep locking explicit.
 
-The documents in `docs/` describe the target design, not this version.
+## Scope and limitations
+
+Three application services plus Keycloak, Redis, and the API gateway run in
+Compose. Account blocking, fraud review, automatic background recovery of
+stuck payments, Kafka, notifications, audit, advanced observability, and cloud
+deployment are not implemented. Credentials and demo users are for local
+development only; do not expose this setup to the internet.
+
+The documents in `docs/` describe the target design and roadmap.

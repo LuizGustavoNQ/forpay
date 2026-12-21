@@ -2,10 +2,12 @@ package com.forpay.account;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.web.client.RestClient;
 
 @Component
@@ -16,8 +18,11 @@ class LedgerClient {
 
     private final RestClient client;
 
-    LedgerClient(RestClient.Builder builder, @Value("${forpay.ledger.base-url}") String baseUrl) {
-        client = builder.baseUrl(baseUrl).build();
+    LedgerClient(
+            RestClient.Builder builder,
+            ClientHttpRequestInterceptor serviceBearerInterceptor,
+            @Value("${forpay.ledger.base-url}") String baseUrl) {
+        client = builder.baseUrl(baseUrl).requestInterceptor(serviceBearerInterceptor).build();
     }
 
     void openAccount(UUID accountId) {
@@ -48,5 +53,29 @@ class LedgerClient {
             throw new IllegalStateException("Ledger service returned an empty account response");
         }
         return account.balance();
+    }
+
+    List<Map<String, Object>> getStatement(UUID accountId) {
+        List<Map<String, Object>> rows = client.get()
+                .uri("/api/v1/accounts/{id}/statement", accountId)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+        if (rows == null) {
+            throw new IllegalStateException("Ledger service returned an empty statement response");
+        }
+        return rows;
+    }
+
+    UUID deposit(UUID ownerId, UUID accountId, BigDecimal amount, String key) {
+        Map<String, UUID> result = client.post()
+                .uri("/api/v1/deposits")
+                .header("Idempotency-Key", "client:" + ownerId + ":" + key)
+                .body(Map.of("accountId", accountId, "amount", amount))
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+        if (result == null || result.get("transactionId") == null) {
+            throw new IllegalStateException("Ledger service returned an empty deposit response");
+        }
+        return result.get("transactionId");
     }
 }

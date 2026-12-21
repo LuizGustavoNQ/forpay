@@ -37,12 +37,15 @@ class PaymentService {
         }
 
         if ("CREATED".equals(payment.status())) {
-            List<AccountClient.Account> ownedAccounts = accounts.list(ownerId);
-            boolean ownsSource = ownedAccounts.stream()
-                    .anyMatch(account -> account.id().equals(from) && "ACTIVE".equals(account.status()));
-            boolean ownsDestination = ownedAccounts.stream()
-                    .anyMatch(account -> account.id().equals(to) && "ACTIVE".equals(account.status()));
-            if (!ownsSource || !ownsDestination) {
+            AccountClient.Account source = accounts.find(from).orElse(null);
+            AccountClient.Account destination = accounts.find(to).orElse(null);
+            boolean ownsSource = source != null
+                    && ownerId.equals(source.ownerId())
+                    && "ACTIVE".equals(source.status());
+            boolean validDestination = destination != null
+                    && ownerId.equals(destination.ownerId())
+                    && "ACTIVE".equals(destination.status());
+            if (!ownsSource || !validDestination) {
                 reject(payment.id(), HttpStatus.NOT_FOUND, "Account not found");
                 return terminalOutcome(load(payment.id(), ownerId));
             }

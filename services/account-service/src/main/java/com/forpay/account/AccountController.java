@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,7 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/v1/accounts")
 @CrossOrigin(
         origins = "http://localhost:8080",
-        allowedHeaders = {"Content-Type", "Idempotency-Key", "X-ForPay-Owner"})
+        allowedHeaders = {"Authorization", "Content-Type", "Idempotency-Key"})
 class AccountController {
     record NewAccount(String name) {}
 
@@ -29,9 +31,10 @@ class AccountController {
 
     @PostMapping
     ResponseEntity<AccountService.AccountView> create(
-            @RequestHeader("X-ForPay-Owner") UUID ownerId,
+            @AuthenticationPrincipal Jwt jwt,
             @RequestHeader("Idempotency-Key") String key,
             @RequestBody NewAccount body) {
+        UUID ownerId = ownerId(jwt);
         if (key.isBlank() || key.length() > 120) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
         }
@@ -44,7 +47,19 @@ class AccountController {
     }
 
     @GetMapping
-    List<AccountService.AccountView> list(@RequestHeader("X-ForPay-Owner") UUID ownerId) {
-        return accounts.list(ownerId);
+    List<AccountService.AccountView> list(@AuthenticationPrincipal Jwt jwt) {
+        return accounts.list(ownerId(jwt));
+    }
+
+    private UUID ownerId(Jwt jwt) {
+        String subject = jwt.getSubject();
+        if (subject == null || subject.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Invalid user identity");
+        }
+        try {
+            return UUID.fromString(subject);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Invalid user identity", exception);
+        }
     }
 }

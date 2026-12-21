@@ -32,7 +32,7 @@ Complete locally.
   double-entry constraint.
 
 ## Phase 3 — Payments
-In progress.
+Implemented and validated locally.
 
 - Added Payment Service with its own PostgreSQL database and isolated service
   credentials.
@@ -49,6 +49,23 @@ In progress.
 - Updated the demo UI and CI workflow to route transfers through Payment Service.
 - Automatic background recovery of stuck payments is not implemented yet.
 
+## Phase 4 — Security
+Complete locally; GitHub Actions validation is pending.
+
+- Added Keycloak realm import with PKCE browser client, service clients, and
+  local demo users.
+- Added a Spring MVC API gateway with JWT issuer/audience validation, role
+  authorization, service routing, and Redis rate limiting.
+- Account, Payment, and Ledger validate JWTs independently. Account ownership
+  now comes from the authenticated subject; browser-supplied owner headers were
+  removed.
+- Service-to-service calls use OAuth2 Client Credentials. Account ownership is
+  checked before deposits and statements; payment account checks remain scoped
+  to the authenticated owner.
+- The UI now authenticates with PKCE and calls APIs only through the gateway.
+- Bundled the official `keycloak-js` adapter locally and serves it through the
+  gateway, so the browser does not depend on a third-party CDN.
+
 ## Validation
 - `mvn -B -f services/ledger-service/pom.xml verify` passed in the official
   Maven container: all 5 PostgreSQL integration tests passed.
@@ -58,6 +75,13 @@ In progress.
 - The Phase 1 GitHub Actions run passed all Compose, health, and isolation steps.
 - `docker compose config --quiet` passed, and PostgreSQL, Ledger, Account, and
   Payment containers reached healthy status locally.
+- Phase 4 containers compiled and reached healthy status, including Keycloak,
+  Redis, and the API gateway.
+- Verified PKCE browser login, API 401 without a token, 403 for a role mismatch,
+  404 for another user's statement, and 429 after exceeding a temporarily
+  lowered per-user limit (restored the default limit of 120/minute afterward).
+- Verified a token-authenticated deposit, payment transfer, statement lookup,
+  and reconciliation with zero ledger drift through the gateway.
 - A local API smoke flow created two accounts, deposited funds, completed a
   payment transfer, retried it with the same key, and confirmed one payment ID
   with the expected balances.
@@ -66,9 +90,9 @@ In progress.
 - Verified the three service users can connect only to their own databases and
   the demo UI origin passes Payment Service's CORS preflight.
 - User confirmed the demo flow works locally.
-- GitHub Actions for the Phase 2 commit passed; CI for the Phase 3 changes is
-  pending push.
+- CI integration suites and the updated authenticated smoke flow are pending
+  the next GitHub Actions run.
 
 ## Next
-Exercise the updated flow in a browser, push the Phase 3 changes, and confirm CI.
+Push the Phase 4 changes and confirm GitHub Actions before starting Phase 5.
 Automatic background recovery of payments left `PROCESSING` remains future work.

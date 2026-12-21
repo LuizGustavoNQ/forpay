@@ -16,6 +16,7 @@ class AccountService {
 
     record AccountView(UUID id, String name, String status, BigDecimal balance) {}
     record CreateResult(AccountView account, boolean created) {}
+    record InternalAccount(UUID id, UUID ownerId, String status) {}
 
     private final JdbcClient db;
     private final LedgerClient ledger;
@@ -80,6 +81,52 @@ class AccountService {
                     .toList();
         } catch (RestClientException exception) {
             throw ledgerUnavailable(exception);
+        }
+    }
+
+    InternalAccount getInternal(UUID accountId) {
+        List<Map<String, Object>> rows = db.sql("""
+                SELECT id, owner_id, status FROM customer_account WHERE id = ?""")
+                .param(accountId)
+                .query()
+                .listOfRows();
+        if (rows.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Account not found");
+        }
+        Map<String, Object> row = rows.getFirst();
+        return new InternalAccount(
+                (UUID) row.get("id"), (UUID) row.get("owner_id"), (String) row.get("status"));
+    }
+
+    List<Map<String, Object>> statement(UUID ownerId, UUID accountId) {
+        requireOwnedActive(ownerId, accountId);
+        try {
+            return ledger.getStatement(accountId);
+        } catch (RestClientException exception) {
+            throw ledgerUnavailable(exception);
+        }
+    }
+
+    UUID deposit(UUID ownerId, UUID accountId, String key, BigDecimal amount) {
+        requireOwnedActive(ownerId, accountId);
+        if (key == null || key.isBlank() || key.length() > 120) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
+        }
+        if (amount == null || amount.signum() <= 0 || amount.scale() > 2
+                || amount.compareTo(new BigDecimal("1000000000")) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid amount");
+        }
+        try {
+            return ledger.deposit(ownerId, accountId, amount, key);
+        } catch (RestClientException exception) {
+            throw ledgerUnavailable(exception);
+        }
+    }
+
+    private void requireOwnedActive(UUID ownerId, UUID accountId) {
+        InternalAccount account = getInternal(accountId);
+        if (!ownerId.equals(account.ownerId()) || !"ACTIVE".equals(account.status())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Account not found");
         }
     }
 

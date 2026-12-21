@@ -1,0 +1,138 @@
+{
+  "realm": "forpay",
+  "enabled": true,
+  "displayName": "ForPay Local",
+  "roles": {
+    "realm": [
+      {"name": "CUSTOMER"},
+      {"name": "OPERATOR"},
+      {"name": "AUDITOR"}
+    ]
+  },
+  "clientScopes": [
+    {
+      "name": "forpay-api",
+      "protocol": "openid-connect",
+      "attributes": {
+        "display.on.consent.screen": "false",
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "forpay-subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "forpay-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "forpay-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "forpay-realm-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String"
+          }
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "forpay-frontend",
+      "name": "ForPay Browser",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:8080/*"],
+      "webOrigins": ["http://localhost:8080"],
+      "defaultClientScopes": ["forpay-api"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    },
+    {
+      "clientId": "forpay-test-client",
+      "name": "ForPay Local Test Client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "defaultClientScopes": ["forpay-api"]
+    },
+    {
+      "clientId": "forpay-account-service",
+      "name": "ForPay Account Service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "local-forpay-account-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["forpay-api"]
+    },
+    {
+      "clientId": "forpay-payment-service",
+      "name": "ForPay Payment Service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "local-forpay-payment-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["forpay-api"]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-0000-0000-000000000022",
+      "username": "demo",
+      "firstName": "Demo",
+      "lastName": "Customer",
+      "email": "demo@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{"type": "password", "value": "forpay-demo", "temporary": false}],
+      "realmRoles": ["CUSTOMER", "OPERATOR"]
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000099",
+      "username": "other",
+      "firstName": "Other",
+      "lastName": "Customer",
+      "email": "other@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{"type": "password", "value": "forpay-other", "temporary": false}],
+      "realmRoles": ["CUSTOMER"]
+    }
+  ]
+}

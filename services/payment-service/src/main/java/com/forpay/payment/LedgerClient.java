@@ -3,6 +3,7 @@ package com.forpay.payment;
 import java.math.BigDecimal;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -13,8 +14,11 @@ class LedgerClient {
 
     private final RestClient client;
 
-    LedgerClient(RestClient.Builder builder, @Value("${forpay.ledger.base-url}") String baseUrl) {
-        client = builder.baseUrl(baseUrl).build();
+    LedgerClient(
+            RestClient.Builder builder,
+            ClientHttpRequestInterceptor serviceBearerInterceptor,
+            @Value("${forpay.ledger.base-url}") String baseUrl) {
+        client = builder.baseUrl(baseUrl).requestInterceptor(serviceBearerInterceptor).build();
     }
 
     UUID postTransfer(UUID paymentId, Transfer transfer) {

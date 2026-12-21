@@ -9,6 +9,14 @@
 - Secrets in an ignored `.env`; only `.env.example` is committed.
 - Errors follow RFC 9457 and leak no internals.
 
+The current local stack implements the gateway with Spring MVC rather than
+Spring Cloud Gateway to keep compatibility with the selected Spring Boot line.
+The browser uses the gateway on port 8080 and Keycloak on port 8083. Application
+services are not published to the host. User ownership is based on the
+Keycloak subject; service-to-service requests use Client Credentials. The
+gateway's fixed-window Redis limit defaults to 120 requests per subject per
+60 seconds and fails closed with HTTP 503 when Redis is unavailable.
+
 ## Initial threat model
 | Threat | Mitigation |
 |--------|------------|

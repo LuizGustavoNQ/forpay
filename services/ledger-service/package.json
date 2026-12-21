@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Browser dependencies for the ForPay demo UI",
+  "dependencies": {
+    "keycloak-js": "26.2.5"
+  }
+}

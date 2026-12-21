@@ -7,7 +7,7 @@ title ForPay - Containers
 Person(user, "Customer")
 Person(admin, "Operator")
 System_Boundary(forpay, "ForPay") {
-  Container(gw, "API Gateway", "Spring Cloud Gateway", "Routing, token validation, rate limit")
+  Container(gw, "API Gateway", "Spring MVC gateway", "Routing, token validation, rate limit")
   Container(idp, "Keycloak", "OIDC provider", "Credentials and tokens")
   Container(identity, "Identity Service", "Spring Boot", "User profile and provisioning")
   Container(account, "Account Service", "Spring Boot", "Account lifecycle")

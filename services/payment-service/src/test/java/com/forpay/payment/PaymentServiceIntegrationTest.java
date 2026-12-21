@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -63,9 +64,9 @@ class PaymentServiceIntegrationTest {
 
     @BeforeEach
     void configureOwnedAccounts() {
-        when(accounts.list(OWNER)).thenReturn(List.of(
-                new AccountClient.Account(SOURCE, "Source", "ACTIVE", new BigDecimal("100.00")),
-                new AccountClient.Account(DESTINATION, "Destination", "ACTIVE", BigDecimal.ZERO)));
+        when(accounts.find(SOURCE)).thenReturn(Optional.of(new AccountClient.Account(SOURCE, OWNER, "ACTIVE")));
+        when(accounts.find(DESTINATION))
+                .thenReturn(Optional.of(new AccountClient.Account(DESTINATION, OWNER, "ACTIVE")));
     }
 
     @Test
@@ -114,8 +115,8 @@ class PaymentServiceIntegrationTest {
 
     @Test
     void transferToAnotherOwnersAccountIsRejectedBeforePosting() {
-        when(accounts.list(OWNER)).thenReturn(List.of(
-                new AccountClient.Account(SOURCE, "Source", "ACTIVE", new BigDecimal("100.00"))));
+        when(accounts.find(DESTINATION)).thenReturn(Optional.of(
+                new AccountClient.Account(DESTINATION, UUID.randomUUID(), "ACTIVE")));
 
         PaymentService.Outcome result =
                 payments.transfer(OWNER, "foreign-destination", SOURCE, DESTINATION, new BigDecimal("10.00"));

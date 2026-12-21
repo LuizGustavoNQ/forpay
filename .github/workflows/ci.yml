@@ -12,6 +12,8 @@ jobs:
       DB_PASSWORD: forpay-ci-ledger-password
       ACCOUNT_DB_PASSWORD: forpay-ci-account-password
       PAYMENT_DB_PASSWORD: forpay-ci-payment-password
+      KEYCLOAK_ADMIN_PASSWORD: forpay-ci-keycloak-admin
+      RATE_LIMIT_REQUESTS: '10'
     steps:
       - uses: actions/checkout@v4
 
@@ -24,6 +26,7 @@ jobs:
             services/ledger-service/pom.xml
             services/account-service/pom.xml
             services/payment-service/pom.xml
+            services/api-gateway/pom.xml
 
       - name: Run unit and integration tests
         run: mvn -B -f services/ledger-service/pom.xml verify
@@ -42,70 +45,97 @@ jobs:
 
       - name: Verify application health
         run: |
-          ledger_health="$(curl --fail --silent http://localhost:8080/actuator/health)"
-          account_health="$(curl --fail --silent http://localhost:8081/actuator/health)"
-          payment_health="$(curl --fail --silent http://localhost:8082/actuator/health)"
-          echo "$ledger_health"
-          echo "$account_health"
-          echo "$payment_health"
-          echo "$ledger_health" | grep -q '"status":"UP"'
-          echo "$account_health" | grep -q '"status":"UP"'
-          echo "$payment_health" | grep -q '"status":"UP"'
+          curl --fail --silent http://localhost:8080/actuator/health | grep -q '"status":"UP"'
+          curl --fail --silent http://localhost:8080/ | grep -q '<title>ForPay</title>'
+          curl --fail --silent http://localhost:8080/keycloak/keycloak.js | grep -q 'Keycloak'
+          curl --fail --silent http://localhost:8083/realms/forpay/.well-known/openid-configuration \
+            | grep -q '"issuer":"http://localhost:8083/realms/forpay"'
 
-      - name: Verify payment lifecycle and retry
+      - name: Verify authorization, ownership, and payment lifecycle
         run: |
-          owner_id="00000000-0000-0000-0000-000000000022"
+          demo_token="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8083/realms/forpay/protocol/openid-connect/token \
+            -d grant_type=password -d client_id=forpay-test-client \
+            -d username=demo -d password=forpay-demo | jq -r '.access_token')"
+          other_token="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8083/realms/forpay/protocol/openid-connect/token \
+            -d grant_type=password -d client_id=forpay-test-client \
+            -d username=other -d password=forpay-other | jq -r '.access_token')"
+          test -n "$demo_token"
+          test -n "$other_token"
+          unauthenticated="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            http://localhost:8080/api/v1/accounts)"
+          test "$unauthenticated" = "401"
+          forbidden="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -H "Authorization: Bearer $other_token" \
+            http://localhost:8080/api/v1/reconciliation)"
+          test "$forbidden" = "403"
           source_created="$(curl --fail --silent --show-error \
-            -X POST http://localhost:8081/api/v1/accounts \
-            -H "X-ForPay-Owner: $owner_id" \
+            -X POST http://localhost:8080/api/v1/accounts \
+            -H "Authorization: Bearer $demo_token" \
             -H "Idempotency-Key: ci-source-account" \
             -H "Content-Type: application/json" \
             -d '{"name":"CI Source"}')"
           source_id="$(echo "$source_created" | jq -r '.id')"
           source_retry="$(curl --fail --silent --show-error \
-            -X POST http://localhost:8081/api/v1/accounts \
-            -H "X-ForPay-Owner: $owner_id" \
+            -X POST http://localhost:8080/api/v1/accounts \
+            -H "Authorization: Bearer $demo_token" \
             -H "Idempotency-Key: ci-source-account" \
             -H "Content-Type: application/json" \
             -d '{"name":"CI Source"}')"
           destination_created="$(curl --fail --silent --show-error \
-            -X POST http://localhost:8081/api/v1/accounts \
-            -H "X-ForPay-Owner: $owner_id" \
+            -X POST http://localhost:8080/api/v1/accounts \
+            -H "Authorization: Bearer $demo_token" \
             -H "Idempotency-Key: ci-destination-account" \
             -H "Content-Type: application/json" \
             -d '{"name":"CI Destination"}')"
           destination_id="$(echo "$destination_created" | jq -r '.id')"
           test "$source_id" = "$(echo "$source_retry" | jq -r '.id')"
+          ownership_denied="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -H "Authorization: Bearer $other_token" \
+            "http://localhost:8080/api/v1/accounts/$source_id/statement")"
+          test "$ownership_denied" = "404"
           curl --fail --silent --show-error \
             -X POST http://localhost:8080/api/v1/deposits \
+            -H "Authorization: Bearer $demo_token" \
             -H "Idempotency-Key: ci-deposit-$source_id" \
             -H "Content-Type: application/json" \
             -d "{\"accountId\":\"$source_id\",\"amount\":25.00}" >/dev/null
           transfer_payload="{\"fromAccountId\":\"$source_id\",\"toAccountId\":\"$destination_id\",\"amount\":10.00}"
           payment="$(curl --fail --silent --show-error \
-            -X POST http://localhost:8082/api/v1/payments/transfers \
-            -H "X-ForPay-Owner: $owner_id" \
+            -X POST http://localhost:8080/api/v1/payments/transfers \
+            -H "Authorization: Bearer $demo_token" \
             -H "Idempotency-Key: ci-payment-transfer" \
             -H "Content-Type: application/json" \
             -d "$transfer_payload")"
           payment_id="$(echo "$payment" | jq -r '.id')"
           test "$(echo "$payment" | jq -r '.status')" = "COMPLETED"
           payment_retry="$(curl --fail --silent --show-error \
-            -X POST http://localhost:8082/api/v1/payments/transfers \
-            -H "X-ForPay-Owner: $owner_id" \
+            -X POST http://localhost:8080/api/v1/payments/transfers \
+            -H "Authorization: Bearer $demo_token" \
             -H "Idempotency-Key: ci-payment-transfer" \
             -H "Content-Type: application/json" \
             -d "$transfer_payload")"
           test "$payment_id" = "$(echo "$payment_retry" | jq -r '.id')"
           payment_state="$(curl --fail --silent --show-error \
-            -H "X-ForPay-Owner: $owner_id" \
-            "http://localhost:8082/api/v1/payments/$payment_id")"
+            -H "Authorization: Bearer $demo_token" \
+            "http://localhost:8080/api/v1/payments/$payment_id")"
           test "$(echo "$payment_state" | jq -r '.status')" = "COMPLETED"
           accounts="$(curl --fail --silent --show-error \
-            -H "X-ForPay-Owner: $owner_id" \
-            http://localhost:8081/api/v1/accounts)"
+            -H "Authorization: Bearer $demo_token" \
+            http://localhost:8080/api/v1/accounts)"
           echo "$accounts" | jq --exit-status --arg source "$source_id" --arg destination "$destination_id" \
             'any(.[]; .id == $source and .balance == 15.00) and any(.[]; .id == $destination and .balance == 10.00)'
+          reconciliation="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $demo_token" \
+            http://localhost:8080/api/v1/reconciliation)"
+          echo "$reconciliation" | jq --exit-status '.driftedAccounts == 0'
+          allowed_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -H "Authorization: Bearer $demo_token" http://localhost:8080/api/v1/accounts)"
+          limited_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -H "Authorization: Bearer $demo_token" http://localhost:8080/api/v1/accounts)"
+          test "$allowed_status" = "200"
+          test "$limited_status" = "429"
 
       - name: Verify database isolation
         run: |

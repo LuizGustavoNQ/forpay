@@ -34,9 +34,11 @@ services:
       DB_USER: forpay_ledger
       DB_PASSWORD: ${DB_PASSWORD:-local-dev-only}
       JAVA_TOOL_OPTIONS: -Xmx256m
-    ports: ["127.0.0.1:8080:8080"]
+      KEYCLOAK_ISSUER_URI: http://localhost:8083/realms/forpay
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/certs
     depends_on:
       postgres: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
     mem_limit: 512m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/actuator/health"]
@@ -53,10 +55,14 @@ services:
       DB_PASSWORD: ${ACCOUNT_DB_PASSWORD:-local-account-only}
       LEDGER_SERVICE_URL: http://ledger:8080
       JAVA_TOOL_OPTIONS: -Xmx192m
-    ports: ["127.0.0.1:8081:8081"]
+      KEYCLOAK_ISSUER_URI: http://localhost:8083/realms/forpay
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/certs
+      KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/token
+      KEYCLOAK_ACCOUNT_CLIENT_SECRET: ${KEYCLOAK_ACCOUNT_CLIENT_SECRET:-local-forpay-account-secret}
     depends_on:
       postgres: {condition: service_healthy}
       ledger: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
     mem_limit: 384m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8081/actuator/health"]
@@ -74,14 +80,74 @@ services:
       ACCOUNT_SERVICE_URL: http://account-service:8081
       LEDGER_SERVICE_URL: http://ledger:8080
       JAVA_TOOL_OPTIONS: -Xmx192m
-    ports: ["127.0.0.1:8082:8082"]
+      KEYCLOAK_ISSUER_URI: http://localhost:8083/realms/forpay
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/certs
+      KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/token
+      KEYCLOAK_PAYMENT_CLIENT_SECRET: ${KEYCLOAK_PAYMENT_CLIENT_SECRET:-local-forpay-payment-secret}
     depends_on:
       payment-db-init: {condition: service_completed_successfully}
       account-service: {condition: service_healthy}
       ledger: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
     mem_limit: 384m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8082/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:8083
+      KC_HOSTNAME_STRICT: "false"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-admin-only}
+      JAVA_OPTS_APPEND: -Xms64m -Xmx512m
+    ports: ["127.0.0.1:8083:8080"]
+    volumes:
+      - ./infrastructure/keycloak/realm-forpay.json:/opt/keycloak/data/import/realm-forpay.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    mem_limit: 768m
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
+  api-gateway:
+    build: ./services/api-gateway
+    image: forpay-api-gateway:dev
+    environment:
+      ACCOUNT_SERVICE_URL: http://account-service:8081
+      PAYMENT_SERVICE_URL: http://payment-service:8082
+      LEDGER_SERVICE_URL: http://ledger:8080
+      REDIS_HOST: redis
+      RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-120}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      KEYCLOAK_ISSUER_URI: http://localhost:8083/realms/forpay
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/certs
+      JAVA_TOOL_OPTIONS: -Xmx192m
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      account-service: {condition: service_healthy}
+      payment-service: {condition: service_healthy}
+      ledger: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/actuator/health"]
       interval: 10s
       timeout: 3s
       retries: 10
