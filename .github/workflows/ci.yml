@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    env:
+      DB_ADMIN_PASSWORD: forpay-ci-admin-password
+      DB_PASSWORD: forpay-ci-ledger-password
+      ACCOUNT_DB_PASSWORD: forpay-ci-account-password
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build and start services
+        run: docker compose up --build --wait --wait-timeout 180
+
+      - name: Verify application health
+        run: |
+          response="$(curl --fail --silent http://localhost:8080/actuator/health)"
+          echo "$response"
+          echo "$response" | grep -q '"status":"UP"'
+
+      - name: Verify database isolation
+        run: |
+          docker compose exec -T -e PGPASSWORD="$DB_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U forpay_ledger -d forpay_ledger -c "SELECT 1"
+          if docker compose exec -T -e PGPASSWORD="$DB_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U forpay_ledger -d forpay_account -c "SELECT 1"; then
+            echo "Ledger service user unexpectedly connected to the account database."
+            exit 1
+          fi
+          echo "Database isolation verified."
+
+      - name: Stop services
+        if: always()
+        run: docker compose down --volumes
