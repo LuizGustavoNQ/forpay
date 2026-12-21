@@ -73,9 +73,19 @@ public class LedgerService {
 
     @Transactional
     public UUID reverse(UUID journalId) {
+        var original = db.sql("SELECT type FROM journal WHERE id = ? FOR UPDATE")
+                .param(journalId).query().listOfRows();
+        if (original.isEmpty() || "REVERSAL".equals(original.getFirst().get("type"))) {
+            throw error(HttpStatus.NOT_FOUND, "Reversible transaction not found");
+        }
+        var existingReversal = db.sql("SELECT id FROM journal WHERE reverses_id = ?")
+                .param(journalId).query().listOfRows();
+        if (!existingReversal.isEmpty()) {
+            throw error(HttpStatus.CONFLICT, "Transaction has already been reversed");
+        }
         var rows = db.sql("""
                 SELECT e.ledger_account_id, e.amount FROM entry e JOIN journal j ON j.id = e.journal_id
-                WHERE j.id = ? AND j.type <> 'REVERSAL' ORDER BY e.amount""")
+                WHERE j.id = ? ORDER BY e.amount""")
                 .param(journalId).query().listOfRows();
         if (rows.size() != 2) {
             throw error(HttpStatus.NOT_FOUND, "Reversible transaction not found");

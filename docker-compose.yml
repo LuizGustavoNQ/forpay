@@ -8,12 +8,24 @@ services:
       POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:-local-admin-only}
       LEDGER_DB_PASSWORD: ${DB_PASSWORD:-local-dev-only}
       ACCOUNT_DB_PASSWORD: ${ACCOUNT_DB_PASSWORD:-local-account-only}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-local-payment-only}
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U forpay_admin -d forpay_admin"]
       interval: 5s
       retries: 20
     mem_limit: 256m
+  payment-db-init:
+    image: forpay-postgres:dev
+    entrypoint: ["/usr/local/bin/ensure-payment-database.sh"]
+    environment:
+      POSTGRES_DB: forpay_admin
+      POSTGRES_USER: forpay_admin
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:-local-admin-only}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-local-payment-only}
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
   ledger:
     build: ./services/ledger-service
     image: forpay-ledger:dev
@@ -48,6 +60,28 @@ services:
     mem_limit: 384m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8081/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+  payment-service:
+    build: ./services/payment-service
+    image: forpay-payment-service:dev
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/forpay_payment
+      DB_USER: forpay_payment
+      DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-local-payment-only}
+      ACCOUNT_SERVICE_URL: http://account-service:8081
+      LEDGER_SERVICE_URL: http://ledger:8080
+      JAVA_TOOL_OPTIONS: -Xmx192m
+    ports: ["127.0.0.1:8082:8082"]
+    depends_on:
+      payment-db-init: {condition: service_completed_successfully}
+      account-service: {condition: service_healthy}
+      ledger: {condition: service_healthy}
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8082/actuator/health"]
       interval: 10s
       timeout: 3s
       retries: 10

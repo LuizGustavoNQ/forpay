@@ -11,6 +11,7 @@ jobs:
       DB_ADMIN_PASSWORD: forpay-ci-admin-password
       DB_PASSWORD: forpay-ci-ledger-password
       ACCOUNT_DB_PASSWORD: forpay-ci-account-password
+      PAYMENT_DB_PASSWORD: forpay-ci-payment-password
     steps:
       - uses: actions/checkout@v4
 
@@ -19,13 +20,19 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: services/ledger-service/pom.xml
+          cache-dependency-path: |
+            services/ledger-service/pom.xml
+            services/account-service/pom.xml
+            services/payment-service/pom.xml
 
       - name: Run unit and integration tests
         run: mvn -B -f services/ledger-service/pom.xml verify
 
       - name: Verify account service build
         run: mvn -B -f services/account-service/pom.xml verify
+
+      - name: Run payment service tests
+        run: mvn -B -f services/payment-service/pom.xml verify
 
       - name: Validate Compose configuration
         run: docker compose config --quiet
@@ -37,39 +44,68 @@ jobs:
         run: |
           ledger_health="$(curl --fail --silent http://localhost:8080/actuator/health)"
           account_health="$(curl --fail --silent http://localhost:8081/actuator/health)"
+          payment_health="$(curl --fail --silent http://localhost:8082/actuator/health)"
           echo "$ledger_health"
           echo "$account_health"
+          echo "$payment_health"
           echo "$ledger_health" | grep -q '"status":"UP"'
           echo "$account_health" | grep -q '"status":"UP"'
+          echo "$payment_health" | grep -q '"status":"UP"'
 
-      - name: Verify account creation and deposit
+      - name: Verify payment lifecycle and retry
         run: |
           owner_id="00000000-0000-0000-0000-000000000022"
-          key="ci-account-creation"
-          created="$(curl --fail --silent --show-error \
+          source_created="$(curl --fail --silent --show-error \
             -X POST http://localhost:8081/api/v1/accounts \
             -H "X-ForPay-Owner: $owner_id" \
-            -H "Idempotency-Key: $key" \
+            -H "Idempotency-Key: ci-source-account" \
             -H "Content-Type: application/json" \
-            -d '{"name":"CI Account"}')"
-          account_id="$(echo "$created" | jq -r '.id')"
-          retried="$(curl --fail --silent --show-error \
+            -d '{"name":"CI Source"}')"
+          source_id="$(echo "$source_created" | jq -r '.id')"
+          source_retry="$(curl --fail --silent --show-error \
             -X POST http://localhost:8081/api/v1/accounts \
             -H "X-ForPay-Owner: $owner_id" \
-            -H "Idempotency-Key: $key" \
+            -H "Idempotency-Key: ci-source-account" \
             -H "Content-Type: application/json" \
-            -d '{"name":"CI Account"}')"
-          test "$account_id" = "$(echo "$retried" | jq -r '.id')"
+            -d '{"name":"CI Source"}')"
+          destination_created="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8081/api/v1/accounts \
+            -H "X-ForPay-Owner: $owner_id" \
+            -H "Idempotency-Key: ci-destination-account" \
+            -H "Content-Type: application/json" \
+            -d '{"name":"CI Destination"}')"
+          destination_id="$(echo "$destination_created" | jq -r '.id')"
+          test "$source_id" = "$(echo "$source_retry" | jq -r '.id')"
           curl --fail --silent --show-error \
             -X POST http://localhost:8080/api/v1/deposits \
-            -H "Idempotency-Key: ci-deposit-$account_id" \
+            -H "Idempotency-Key: ci-deposit-$source_id" \
             -H "Content-Type: application/json" \
-            -d "{\"accountId\":\"$account_id\",\"amount\":25.00}" >/dev/null
+            -d "{\"accountId\":\"$source_id\",\"amount\":25.00}" >/dev/null
+          transfer_payload="{\"fromAccountId\":\"$source_id\",\"toAccountId\":\"$destination_id\",\"amount\":10.00}"
+          payment="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8082/api/v1/payments/transfers \
+            -H "X-ForPay-Owner: $owner_id" \
+            -H "Idempotency-Key: ci-payment-transfer" \
+            -H "Content-Type: application/json" \
+            -d "$transfer_payload")"
+          payment_id="$(echo "$payment" | jq -r '.id')"
+          test "$(echo "$payment" | jq -r '.status')" = "COMPLETED"
+          payment_retry="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8082/api/v1/payments/transfers \
+            -H "X-ForPay-Owner: $owner_id" \
+            -H "Idempotency-Key: ci-payment-transfer" \
+            -H "Content-Type: application/json" \
+            -d "$transfer_payload")"
+          test "$payment_id" = "$(echo "$payment_retry" | jq -r '.id')"
+          payment_state="$(curl --fail --silent --show-error \
+            -H "X-ForPay-Owner: $owner_id" \
+            "http://localhost:8082/api/v1/payments/$payment_id")"
+          test "$(echo "$payment_state" | jq -r '.status')" = "COMPLETED"
           accounts="$(curl --fail --silent --show-error \
             -H "X-ForPay-Owner: $owner_id" \
             http://localhost:8081/api/v1/accounts)"
-          echo "$accounts" | jq --exit-status --arg id "$account_id" \
-            'any(.[]; .id == $id and .balance == 25.00)'
+          echo "$accounts" | jq --exit-status --arg source "$source_id" --arg destination "$destination_id" \
+            'any(.[]; .id == $source and .balance == 15.00) and any(.[]; .id == $destination and .balance == 10.00)'
 
       - name: Verify database isolation
         run: |
@@ -85,6 +121,18 @@ jobs:
           if docker compose exec -T -e PGPASSWORD="$ACCOUNT_DB_PASSWORD" postgres \
             psql -h 127.0.0.1 -U forpay_account -d forpay_ledger -c "SELECT 1"; then
             echo "Account service user unexpectedly connected to the ledger database."
+            exit 1
+          fi
+          docker compose exec -T -e PGPASSWORD="$PAYMENT_DB_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U forpay_payment -d forpay_payment -c "SELECT 1"
+          if docker compose exec -T -e PGPASSWORD="$PAYMENT_DB_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U forpay_payment -d forpay_ledger -c "SELECT 1"; then
+            echo "Payment service user unexpectedly connected to the ledger database."
+            exit 1
+          fi
+          if docker compose exec -T -e PGPASSWORD="$PAYMENT_DB_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U forpay_payment -d forpay_account -c "SELECT 1"; then
+            echo "Payment service user unexpectedly connected to the account database."
             exit 1
           fi
           echo "Database isolation verified."

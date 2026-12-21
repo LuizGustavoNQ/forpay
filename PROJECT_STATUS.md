@@ -18,7 +18,7 @@ container build/startup, `/actuator/health`, and the database isolation check.
 - Credentials in `.env.example` are local-only defaults.
 
 ## Phase 2 — Core banking
-In progress.
+Complete locally.
 
 - Added Account Service with its own database, development owner scoping,
   idempotent account creation, retryable `PENDING` activation, and startup import
@@ -31,18 +31,44 @@ In progress.
 - Added PostgreSQL integration tests for idempotent deposits and the deferred
   double-entry constraint.
 
+## Phase 3 — Payments
+In progress.
+
+- Added Payment Service with its own PostgreSQL database and isolated service
+  credentials.
+- Added persisted `CREATED`, `PROCESSING`, `COMPLETED`, and `REJECTED` states,
+  owner/key idempotency, payload-conflict rejection, and owner account checks.
+- Ledger postings use a stable payment ID as their idempotency reference.
+  Ambiguous ledger timeouts remain `PROCESSING` and can be resumed with the same
+  key; the service returns `202` until the outcome is known.
+- Ledger now serializes reversal attempts by locking the original journal and
+  rejects a second reversal with HTTP 409.
+- Added integration coverage for 100 concurrent transfers competing for the
+  same funds, retrying a transfer after its ledger commit, concurrent duplicate
+  reversals, and Payment Service recovery after a simulated lost ledger response.
+- Updated the demo UI and CI workflow to route transfers through Payment Service.
+- Automatic background recovery of stuck payments is not implemented yet.
+
 ## Validation
-- `mvn -B -DskipTests -f services/ledger-service/pom.xml verify` passed:
-  Ledger Service and its integration tests compile and package.
+- `mvn -B -f services/ledger-service/pom.xml verify` passed in the official
+  Maven container: all 5 PostgreSQL integration tests passed.
+- `mvn -B -f services/payment-service/pom.xml verify` passed in the official
+  Maven container: all 3 PostgreSQL integration tests passed.
 - `mvn -B -f services/account-service/pom.xml verify` passed.
 - The Phase 1 GitHub Actions run passed all Compose, health, and isolation steps.
-- `docker compose config --quiet` passed.
-- Docker Desktop's engine service is currently stopped and could not be started
-  with the current Windows permissions. Running Testcontainers stalled while
-  detecting Docker, so the PostgreSQL integration tests and multi-service
-  Compose smoke checks have not run after these changes. The updated CI workflow
-  will run them after the changes are pushed.
+- `docker compose config --quiet` passed, and PostgreSQL, Ledger, Account, and
+  Payment containers reached healthy status locally.
+- A local API smoke flow created two accounts, deposited funds, completed a
+  payment transfer, retried it with the same key, and confirmed one payment ID
+  with the expected balances.
+- A 100-request concurrent transfer run through Payment Service completed with
+  10 transfers accepted, 90 refused, and no payment left in `PROCESSING`.
+- Verified the three service users can connect only to their own databases and
+  the demo UI origin passes Payment Service's CORS preflight.
+- User confirmed the demo flow works locally.
+- GitHub Actions for the Phase 2 commit passed; CI for the Phase 3 changes is
+  pending push.
 
 ## Next
-Compile both services, validate the Compose stack and integration tests, then
-continue with the remaining Phase 2 account and ledger acceptance criteria.
+Exercise the updated flow in a browser, push the Phase 3 changes, and confirm CI.
+Automatic background recovery of payments left `PROCESSING` remains future work.
