@@ -48,6 +48,7 @@ class PaymentServiceIntegrationTest {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("forpay.messaging.enabled", () -> false);
     }
 
     @Autowired
@@ -55,6 +56,9 @@ class PaymentServiceIntegrationTest {
 
     @Autowired
     private JdbcClient db;
+
+    @Autowired
+    private PaymentEventInbox inbox;
 
     @MockitoBean
     private AccountClient accounts;
@@ -96,6 +100,7 @@ class PaymentServiceIntegrationTest {
         assertEquals(firstAttempt.payment().id(), retry.payment().id());
         assertEquals(committedLedgerTransactions.get(retry.payment().id()), retry.payment().ledgerTransactionId());
         assertEquals(1L, countByKey("timeout-retry"));
+        assertEquals(1L, countOutboxEvents(retry.payment().id()));
         verify(ledger, times(2)).postTransfer(any(UUID.class), any(LedgerClient.Transfer.class));
     }
 
@@ -123,12 +128,48 @@ class PaymentServiceIntegrationTest {
 
         assertEquals(HttpStatus.NOT_FOUND, result.httpStatus());
         assertEquals("REJECTED", result.payment().status());
+        assertEquals(1L, countOutboxEvents(result.payment().id()));
         verify(ledger, never()).postTransfer(any(UUID.class), any(LedgerClient.Transfer.class));
+    }
+
+    @Test
+    void redeliveredEventIsRecordedOnlyOnce() {
+        UUID eventId = UUID.randomUUID();
+        String payload = """
+                {
+                  "eventId": "%s",
+                  "eventVersion": 1,
+                  "eventType": "PaymentCompleted",
+                  "paymentId": "%s",
+                  "fromAccountId": "%s",
+                  "toAccountId": "%s",
+                  "amount": 10.00,
+                  "status": "COMPLETED",
+                  "ledgerTransactionId": "%s",
+                  "failureStatus": null,
+                  "occurredAt": "2026-12-22T12:00:00Z"
+                }
+                """.formatted(eventId, UUID.randomUUID(), SOURCE, DESTINATION, UUID.randomUUID());
+
+        inbox.accept(payload);
+        inbox.accept(payload);
+
+        assertEquals(1L, db.sql("SELECT count(*) FROM payment_event_inbox WHERE event_id = ?")
+                .param(eventId)
+                .query(Long.class)
+                .single());
     }
 
     private long countByKey(String key) {
         return db.sql("SELECT count(*) FROM payment_transaction WHERE owner_id = ? AND idempotency_key = ?")
                 .params(OWNER, key)
+                .query(Long.class)
+                .single();
+    }
+
+    private long countOutboxEvents(UUID paymentId) {
+        return db.sql("SELECT count(*) FROM payment_event_outbox WHERE aggregate_id = ?")
+                .param(paymentId)
                 .query(Long.class)
                 .single();
     }

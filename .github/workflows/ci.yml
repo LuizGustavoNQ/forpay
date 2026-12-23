@@ -130,11 +130,95 @@ jobs:
             -H "Authorization: Bearer $demo_token" \
             http://localhost:8080/api/v1/reconciliation)"
           echo "$reconciliation" | jq --exit-status '.driftedAccounts == 0'
-          allowed_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            -H "Authorization: Bearer $demo_token" http://localhost:8080/api/v1/accounts)"
+
+          payment_sql() {
+            docker compose exec -T -e PGPASSWORD="$PAYMENT_DB_PASSWORD" postgres \
+              psql -h 127.0.0.1 -U forpay_payment -d forpay_payment -Atc "$1"
+          }
+          inbox_count=0
+          for i in $(seq 1 30); do
+            inbox_count="$(payment_sql "SELECT count(*) FROM payment_event_inbox WHERE payload->>'paymentId'='$payment_id'")"
+            [ "$inbox_count" = "1" ] && break
+            sleep 1
+          done
+          test "$inbox_count" = "1"
+          published_count="$(payment_sql "SELECT count(*) FROM payment_event_outbox WHERE aggregate_id='$payment_id' AND published_at IS NOT NULL")"
+          test "$published_count" = "1"
+
+          event_payload="$(payment_sql "SELECT payload::text FROM payment_event_outbox WHERE aggregate_id='$payment_id'")"
+          printf '%s\n' "$event_payload" | docker compose exec -T kafka \
+            /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 \
+            --topic forpay.payment-events >/dev/null
+          sleep 2
+          duplicate_inbox_count="$(payment_sql "SELECT count(*) FROM payment_event_inbox WHERE payload->>'paymentId'='$payment_id'")"
+          test "$duplicate_inbox_count" = "1"
+
+          dlt_offset() {
+            docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
+              --bootstrap-server kafka:9092 --topic forpay.payment-events.DLT --time -1 \
+              | awk -F: '{print $NF}'
+          }
+          initial_dlt_offset="$(dlt_offset)"
+          printf 'invalid-json\n' | docker compose exec -T kafka \
+            /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 \
+            --topic forpay.payment-events >/dev/null
+          current_dlt_offset=0
+          for i in $(seq 1 30); do
+            current_dlt_offset="$(dlt_offset)"
+            [ "$current_dlt_offset" -gt "$initial_dlt_offset" ] && break
+            sleep 1
+          done
+          test "$current_dlt_offset" -gt "$initial_dlt_offset"
+
+          other_source="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8080/api/v1/accounts \
+            -H "Authorization: Bearer $other_token" \
+            -H "Idempotency-Key: ci-other-source" \
+            -H "Content-Type: application/json" \
+            -d '{"name":"CI Other Source"}' | jq -r '.id')"
+          other_destination="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8080/api/v1/accounts \
+            -H "Authorization: Bearer $other_token" \
+            -H "Idempotency-Key: ci-other-destination" \
+            -H "Content-Type: application/json" \
+            -d '{"name":"CI Other Destination"}' | jq -r '.id')"
+          curl --fail --silent --show-error \
+            -X POST http://localhost:8080/api/v1/deposits \
+            -H "Authorization: Bearer $other_token" \
+            -H "Idempotency-Key: ci-other-deposit" \
+            -H "Content-Type: application/json" \
+            -d "{\"accountId\":\"$other_source\",\"amount\":25.00}" >/dev/null
+
+          docker compose stop kafka
+          outage_payment="$(curl --fail --silent --show-error \
+            -X POST http://localhost:8080/api/v1/payments/transfers \
+            -H "Authorization: Bearer $other_token" \
+            -H "Idempotency-Key: ci-payment-during-kafka-outage" \
+            -H "Content-Type: application/json" \
+            -d "{\"fromAccountId\":\"$other_source\",\"toAccountId\":\"$other_destination\",\"amount\":10.00}")"
+          outage_payment_id="$(echo "$outage_payment" | jq -r '.id')"
+          test "$(echo "$outage_payment" | jq -r '.status')" = "COMPLETED"
+          pending_count="$(payment_sql "SELECT count(*) FROM payment_event_outbox WHERE aggregate_id='$outage_payment_id' AND published_at IS NULL")"
+          test "$pending_count" = "1"
+          docker compose start kafka
+          docker compose up --wait --no-deps --wait-timeout 60 kafka
+          recovered_inbox_count=0
+          for i in $(seq 1 30); do
+            recovered_inbox_count="$(payment_sql "SELECT count(*) FROM payment_event_inbox WHERE payload->>'paymentId'='$outage_payment_id'")"
+            [ "$recovered_inbox_count" = "1" ] && break
+            sleep 1
+          done
+          test "$recovered_inbox_count" = "1"
+          recovered_outbox_count="$(payment_sql "SELECT count(*) FROM payment_event_outbox WHERE aggregate_id='$outage_payment_id' AND published_at IS NOT NULL")"
+          test "$recovered_outbox_count" = "1"
+
+          for i in $(seq 1 6); do
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              -H "Authorization: Bearer $other_token" http://localhost:8080/api/v1/accounts)"
+            test "$status" = "200"
+          done
           limited_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            -H "Authorization: Bearer $demo_token" http://localhost:8080/api/v1/accounts)"
-          test "$allowed_status" = "200"
+            -H "Authorization: Bearer $other_token" http://localhost:8080/api/v1/accounts)"
           test "$limited_status" = "429"
 
       - name: Verify database isolation

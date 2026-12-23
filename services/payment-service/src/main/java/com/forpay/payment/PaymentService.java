@@ -21,11 +21,17 @@ class PaymentService {
     private final JdbcClient db;
     private final AccountClient accounts;
     private final LedgerClient ledger;
+    private final PaymentStateWriter paymentStates;
 
-    PaymentService(JdbcClient db, AccountClient accounts, LedgerClient ledger) {
+    PaymentService(
+            JdbcClient db,
+            AccountClient accounts,
+            LedgerClient ledger,
+            PaymentStateWriter paymentStates) {
         this.db = db;
         this.accounts = accounts;
         this.ledger = ledger;
+        this.paymentStates = paymentStates;
     }
 
     Outcome transfer(UUID ownerId, String key, UUID from, UUID to, BigDecimal amount) {
@@ -65,12 +71,7 @@ class PaymentService {
         try {
             UUID ledgerTransactionId = ledger.postTransfer(
                     payment.id(), new LedgerClient.Transfer(from, to, amount));
-            db.sql("""
-                    UPDATE payment_transaction
-                    SET status = 'COMPLETED', ledger_transaction_id = ?, updated_at = now()
-                    WHERE id = ? AND status = 'PROCESSING'""")
-                    .params(ledgerTransactionId, payment.id())
-                    .update();
+            paymentStates.complete(payment.id(), ledgerTransactionId);
             return new Outcome(HttpStatus.OK, toView(load(payment.id(), ownerId)));
         } catch (RestClientResponseException exception) {
             HttpStatusCode status = exception.getStatusCode();
@@ -154,12 +155,7 @@ class PaymentService {
     }
 
     private void reject(UUID paymentId, HttpStatusCode status, String reason) {
-        db.sql("""
-                UPDATE payment_transaction
-                SET status = 'REJECTED', failure_status = ?, failure_reason = ?, updated_at = now()
-                WHERE id = ? AND status IN ('CREATED', 'PROCESSING')""")
-                .params(status.value(), reason, paymentId)
-                .update();
+        paymentStates.reject(paymentId, status, reason);
     }
 
     private Outcome terminalOutcome(PaymentRecord payment) {

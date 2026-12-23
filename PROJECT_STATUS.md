@@ -66,11 +66,35 @@ Complete locally; GitHub Actions validation is pending.
 - Bundled the official `keycloak-js` adapter locally and serves it through the
   gateway, so the browser does not depend on a third-party CDN.
 
+## Phase 5 — Distributed messaging
+Complete locally. The Payment Service vertical slice is implemented and
+end-to-end smoke checks passed locally; GitHub Actions validation is pending.
+
+- Payment completion and rejection transitions write a versioned domain event
+  to the PostgreSQL outbox in the same transaction as the payment state update.
+- A scheduled publisher sends pending outbox rows to Kafka with bounded
+  exponential retry delay; Kafka outages leave events pending for later delivery.
+- A Kafka consumer records event IDs in a PostgreSQL inbox, making duplicate
+  delivery idempotent. Consumer failures retry twice before publishing to the
+  `.DLT` topic.
+- Docker Compose now includes a single-node KRaft broker with persistent local
+  data. This first vertical slice covers Payment events; Account/Ledger event
+  producers and downstream business services remain future extensions.
+- The Spring Boot Kafka starter is configured so the producer template and
+  listener infrastructure are available. Payment Service and Kafka both reach
+  healthy status locally, and the payment event and DLT topics are created.
+- Payment Service integration tests pass locally, including atomic outbox
+  writes and inbox deduplication. Local smoke checks for Kafka outage recovery
+  and DLT routing passed.
+- Local smoke verification confirmed duplicate redelivery remains a single
+  inbox record, invalid JSON is routed to the DLT, and an event created during
+  a Kafka outage is published and recorded after broker recovery.
+
 ## Validation
 - `mvn -B -f services/ledger-service/pom.xml verify` passed in the official
   Maven container: all 5 PostgreSQL integration tests passed.
 - `mvn -B -f services/payment-service/pom.xml verify` passed in the official
-  Maven container: all 3 PostgreSQL integration tests passed.
+  Maven container: all 4 PostgreSQL integration tests passed.
 - `mvn -B -f services/account-service/pom.xml verify` passed.
 - The Phase 1 GitHub Actions run passed all Compose, health, and isolation steps.
 - `docker compose config --quiet` passed, and PostgreSQL, Ledger, Account, and
@@ -94,5 +118,7 @@ Complete locally; GitHub Actions validation is pending.
   the next GitHub Actions run.
 
 ## Next
-Push the Phase 4 changes and confirm GitHub Actions before starting Phase 5.
-Automatic background recovery of payments left `PROCESSING` remains future work.
+Run the updated GitHub Actions workflow to verify end-to-end Kafka outage
+recovery, duplicate delivery, DLT routing, and the authenticated smoke flow.
+Account/Ledger event producers and automatic recovery of payments left
+`PROCESSING` remain future work.

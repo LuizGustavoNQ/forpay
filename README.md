@@ -40,12 +40,19 @@ balances and immutable entries. Ledger postings use a stable payment ID as
 their idempotency reference; retrying with the same key safely resumes an
 ambiguous posting. The Ledger Service uses JDBC to keep locking explicit.
 
+Payment completion and rejection events are written to a PostgreSQL outbox in
+the same transaction as the payment state change. A background publisher retries
+delivery to Kafka; the consumer records event IDs in an inbox so redelivery has
+no duplicate effect. Consumer failures are retried and then routed to the
+`forpay.payment-events.DLT` topic. The outbox survives Kafka outages, and Kafka
+uses a named local volume for broker data.
+
 ## Scope and limitations
 
-Three application services plus Keycloak, Redis, and the API gateway run in
-Compose. Account blocking, fraud review, automatic background recovery of
-stuck payments, Kafka, notifications, audit, advanced observability, and cloud
-deployment are not implemented. Credentials and demo users are for local
-development only; do not expose this setup to the internet.
+Three application services plus Keycloak, Redis, Kafka, and the API gateway run
+in Compose. Account blocking, fraud review, automatic background recovery of
+stuck payments, separate notification and audit services, advanced
+observability, and cloud deployment are not implemented. Credentials and demo
+users are for local development only; do not expose this setup to the internet.
 
 The documents in `docs/` describe the target design and roadmap.

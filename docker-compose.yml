@@ -84,11 +84,14 @@ services:
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/certs
       KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/forpay/protocol/openid-connect/token
       KEYCLOAK_PAYMENT_CLIENT_SECRET: ${KEYCLOAK_PAYMENT_CLIENT_SECRET:-local-forpay-payment-secret}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      FORPAY_MESSAGING_ENABLED: "true"
     depends_on:
       payment-db-init: {condition: service_completed_successfully}
       account-service: {condition: service_healthy}
       ledger: {condition: service_healthy}
       keycloak: {condition: service_healthy}
+      kafka: {condition: service_healthy}
     mem_limit: 384m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8082/actuator/health"]
@@ -125,6 +128,32 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: 128m
+  kafka:
+    image: apache/kafka:4.1.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx512m
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9092'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    mem_limit: 768m
   api-gateway:
     build: ./services/api-gateway
     image: forpay-api-gateway:dev
@@ -155,3 +184,5 @@ services:
 volumes:
   pgdata:
     name: forpay_pgdata_phase2
+  kafkadata:
+    name: forpay_kafka_data_phase5
